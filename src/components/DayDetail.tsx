@@ -60,7 +60,23 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewPhase, setPreviewPhase] = useState<"closed" | "opening" | "open" | "closing">("closed");
+  const [previewOriginRect, setPreviewOriginRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [previewTargetRect, setPreviewTargetRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const thumbButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const previewTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const PREVIEW_ANIM_DURATION = 360;
   const [cropOpen, setCropOpen] = useState(false);
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [cropImageUrl, setCropImageUrl] = useState<string | null>(null);
@@ -115,6 +131,7 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
       if (enterTimerRef.current) clearTimeout(enterTimerRef.current);
       if (noteSaveTimerRef.current) clearTimeout(noteSaveTimerRef.current);
       if (statusHideTimerRef.current) clearTimeout(statusHideTimerRef.current);
+      if (previewTransitionTimerRef.current) clearTimeout(previewTransitionTimerRef.current);
     };
   }, []);
 
@@ -479,6 +496,86 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
 
   const noteDirty = !!entry && note !== (entry.note || "");
 
+  function computeTargetRect(natW: number, natH: number) {
+    if (typeof window === "undefined") return null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // 与遮罩容器一致的内边距（p-4 = 16px）和最大尺寸（max-w-5xl = 64rem = 1024px, max-h-[88vh]）
+    const padding = 16;
+    const maxW = Math.min(1024, vw - padding * 2);
+    const maxH = vh * 0.88;
+    const ratio = natW / natH;
+    let width = maxW;
+    let height = width / ratio;
+    if (height > maxH) {
+      height = maxH;
+      width = height * ratio;
+    }
+    const left = (vw - width) / 2;
+    const top = (vh - height) / 2;
+    return { top, left, width, height };
+  }
+
+  function openPreview() {
+    if (!displayedEntry?.imageUrl) return;
+    const btn = thumbButtonRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    setPreviewOriginRect({
+      top: rect.top,
+      left: rect.left,
+      width: rect.width,
+      height: rect.height,
+    });
+    setPreviewTargetRect(null);
+    setPreviewPhase("opening");
+  }
+
+  function handlePreviewImgLoad() {
+    const img = previewImgRef.current;
+    if (!img) return;
+    const target = computeTargetRect(img.naturalWidth, img.naturalHeight);
+    if (!target) return;
+    setPreviewTargetRect(target);
+    // 下一帧切换到 open 相位以触发过渡
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setPreviewPhase("open");
+      });
+    });
+  }
+
+  function closePreview() {
+    if (previewPhase === "closed" || previewPhase === "closing") return;
+    // 关闭前重新测量缩略图当前位置，避免布局变动导致偏差
+    const btn = thumbButtonRef.current;
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      setPreviewOriginRect({
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+      });
+    }
+    setPreviewPhase("closing");
+    if (previewTransitionTimerRef.current) {
+      clearTimeout(previewTransitionTimerRef.current);
+    }
+    previewTransitionTimerRef.current = setTimeout(() => {
+      previewTransitionTimerRef.current = null;
+      setPreviewPhase("closed");
+      setPreviewOriginRect(null);
+      setPreviewTargetRect(null);
+    }, PREVIEW_ANIM_DURATION);
+  }
+
+  const previewMounted = previewPhase !== "closed";
+  const previewActiveRect =
+    previewPhase === "open" && previewTargetRect
+      ? previewTargetRect
+      : previewOriginRect;
+
   return (
     <div className="mt-4">
       <div ref={imageBoxRef}>
@@ -501,8 +598,9 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
         >
           {displayedEntry?.imageUrl ? (
             <button
+              ref={thumbButtonRef}
               type="button"
-              onClick={() => setPreviewOpen(true)}
+              onClick={openPreview}
               className="group relative block w-full overflow-hidden rounded-xl border border-neutral-200 bg-neutral-100 text-left dark:border-neutral-800 dark:bg-neutral-800"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -682,29 +780,46 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
       ) : null}
       </div>
 
-      {previewOpen && displayedEntry?.imageUrl ? (
+      {previewMounted && displayedEntry?.imageUrl ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={() => setPreviewOpen(false)}
+          className={`fixed inset-0 z-50 preview-backdrop ${
+            previewPhase === "closing" ? "preview-backdrop-out" : "preview-backdrop-in"
+          }`}
+          onClick={closePreview}
         >
+          <div className="absolute inset-0 bg-black/80" aria-hidden="true" />
           <button
             type="button"
-            onClick={() => setPreviewOpen(false)}
-            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-2xl text-white transition hover:bg-white/20"
+            onClick={(e) => {
+              e.stopPropagation();
+              closePreview();
+            }}
+            className={`absolute right-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-2xl text-white transition hover:bg-white/20 ${
+              previewPhase === "closing" ? "preview-close-btn-out" : "preview-close-btn"
+            }`}
           >
             ×
           </button>
-          <div
-            className="max-h-full max-w-5xl overflow-hidden rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
+          {previewActiveRect ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
             <img
+              ref={previewImgRef}
               src={displayedEntry.imageUrl}
               alt={`${displayedDate} 的回忆大图`}
-              className="max-h-[88vh] w-auto max-w-full object-contain"
+              onLoad={previewPhase === "opening" ? handlePreviewImgLoad : undefined}
+              onClick={(e) => e.stopPropagation()}
+              className="preview-image-morph object-contain"
+              style={{
+                top: 0,
+                left: 0,
+                width: `${previewActiveRect.width}px`,
+                height: `${previewActiveRect.height}px`,
+                transform: `translate3d(${previewActiveRect.left}px, ${previewActiveRect.top}px, 0)`,
+                borderRadius: previewPhase === "open" ? "1rem" : "0.75rem",
+                pointerEvents: previewPhase === "open" ? "auto" : "none",
+              }}
             />
-          </div>
+          ) : null}
         </div>
       ) : null}
 

@@ -251,3 +251,96 @@ body {
     animation-duration: 0ms;
   }
 }
+
+@keyframes preview-backdrop-in {
+  0% {
+    opacity: 0;
+    backdrop-filter: blur(0);
+    -webkit-backdrop-filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+}
+
+@keyframes preview-backdrop-out {
+  0% {
+    opacity: 1;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+  100% {
+    opacity: 0;
+    backdrop-filter: blur(0);
+    -webkit-backdrop-filter: blur(0);
+  }
+}
+
+.preview-backdrop {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.preview-backdrop-in {
+  animation-name: preview-backdrop-in;
+}
+
+.preview-backdrop-out {
+  animation-name: preview-backdrop-out;
+}
+
+.preview-image-morph {
+  position: fixed;
+  transform-origin: top left;
+  transition:
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, width, height;
+  pointer-events: none;
+}
+
+.preview-close-btn {
+  animation: preview-close-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.preview-close-btn-out {
+  animation: preview-close-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes preview-close-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes preview-close-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-backdrop,
+  .preview-close-btn,
+  .preview-close-btn-out {
+    animation-duration: 0ms;
+  }
+  .preview-image-morph {
+    transition-duration: 0ms;
+  }
+}
