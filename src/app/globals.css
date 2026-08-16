@@ -278,6 +278,26 @@ body {
   }
 }
 
+/* 移动端弱化 backdrop-filter，避免与 transform 过渡同帧掉帧 */
+@media (max-width: 640px) {
+  @keyframes preview-backdrop-in {
+    0% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+  @keyframes preview-backdrop-out {
+    0% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+}
+
 .preview-backdrop {
   animation-duration: 280ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -295,13 +315,17 @@ body {
 .preview-image-morph {
   position: fixed;
   transform-origin: top left;
-  transition:
-    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, width, height;
+  will-change: transform, clip-path;
   pointer-events: none;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.preview-image-morph--animate {
+  transition:
+    transform 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    clip-path 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    -webkit-clip-path 380ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .preview-close-btn {

@@ -74,9 +74,10 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
     height: number;
   } | null>(null);
   const thumbButtonRef = useRef<HTMLButtonElement | null>(null);
+  const thumbImgRef = useRef<HTMLImageElement | null>(null);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
   const previewTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const PREVIEW_ANIM_DURATION = 360;
+  const PREVIEW_ANIM_DURATION = 380;
   const [cropOpen, setCropOpen] = useState(false);
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [cropImageUrl, setCropImageUrl] = useState<string | null>(null);
@@ -496,12 +497,24 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
 
   const noteDirty = !!entry && note !== (entry.note || "");
 
+  function getViewportSize() {
+    if (typeof window === "undefined") return { vw: 0, vh: 0 };
+    const vw =
+      window.visualViewport?.width ??
+      document.documentElement.clientWidth ??
+      window.innerWidth;
+    const vh =
+      window.visualViewport?.height ??
+      document.documentElement.clientHeight ??
+      window.innerHeight;
+    return { vw, vh };
+  }
+
   function computeTargetRect(natW: number, natH: number) {
-    if (typeof window === "undefined") return null;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    // 与遮罩容器一致的内边距（p-4 = 16px）和最大尺寸（max-w-5xl = 64rem = 1024px, max-h-[88vh]）
-    const padding = 16;
+    const { vw, vh } = getViewportSize();
+    if (!vw || !vh) return null;
+    // 移动端使用更小的内边距，桌面端保持 16px
+    const padding = vw < 640 ? 8 : 16;
     const maxW = Math.min(1024, vw - padding * 2);
     const maxH = vh * 0.88;
     const ratio = natW / natH;
@@ -516,28 +529,27 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
     return { top, left, width, height };
   }
 
-  function openPreview() {
-    if (!displayedEntry?.imageUrl) return;
-    const btn = thumbButtonRef.current;
-    if (!btn) return;
-    const rect = btn.getBoundingClientRect();
-    setPreviewOriginRect({
+  function measureThumbRect() {
+    // 优先测量图片元素本身（避免按钮 border/padding 的偏差）
+    const el = thumbImgRef.current ?? thumbButtonRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return {
       top: rect.top,
       left: rect.left,
       width: rect.width,
       height: rect.height,
-    });
-    setPreviewTargetRect(null);
-    setPreviewPhase("opening");
+    };
   }
 
-  function handlePreviewImgLoad() {
+  function beginOpenAnimation() {
     const img = previewImgRef.current;
     if (!img) return;
+    if (!img.naturalWidth || !img.naturalHeight) return;
     const target = computeTargetRect(img.naturalWidth, img.naturalHeight);
     if (!target) return;
     setPreviewTargetRect(target);
-    // 下一帧切换到 open 相位以触发过渡
+    // 下一帧触发到 open：让浏览器先提交 opening 阶段的 transform，再过渡到 open
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         setPreviewPhase("open");
@@ -545,19 +557,36 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
     });
   }
 
+  function openPreview() {
+    if (!displayedEntry?.imageUrl) return;
+    const origin = measureThumbRect();
+    if (!origin) return;
+    setPreviewOriginRect(origin);
+    setPreviewTargetRect(null);
+    setPreviewPhase("opening");
+  }
+
+  function handlePreviewImgLoad() {
+    if (previewPhase !== "opening") return;
+    beginOpenAnimation();
+  }
+
+  // 兜底：若图片已被浏览器缓存，onLoad 可能不触发，用 useEffect 直接启动
+  useEffect(() => {
+    if (previewPhase !== "opening") return;
+    const img = previewImgRef.current;
+    if (!img) return;
+    if (img.complete && img.naturalWidth > 0) {
+      beginOpenAnimation();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewPhase]);
+
   function closePreview() {
     if (previewPhase === "closed" || previewPhase === "closing") return;
     // 关闭前重新测量缩略图当前位置，避免布局变动导致偏差
-    const btn = thumbButtonRef.current;
-    if (btn) {
-      const rect = btn.getBoundingClientRect();
-      setPreviewOriginRect({
-        top: rect.top,
-        left: rect.left,
-        width: rect.width,
-        height: rect.height,
-      });
-    }
+    const origin = measureThumbRect();
+    if (origin) setPreviewOriginRect(origin);
     setPreviewPhase("closing");
     if (previewTransitionTimerRef.current) {
       clearTimeout(previewTransitionTimerRef.current);
@@ -571,10 +600,61 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
   }
 
   const previewMounted = previewPhase !== "closed";
-  const previewActiveRect =
-    previewPhase === "open" && previewTargetRect
-      ? previewTargetRect
-      : previewOriginRect;
+
+  // 计算预览 img 的 transform：
+  // - 始终以 target 尺寸渲染 img；
+  // - opening/closing 时，用 translate+scale 将其映射到缩略图矩形，
+  //   使起点/终点在视觉上"看起来"就是缩略图（scale 至覆盖 origin 区域，配合 clip-path 裁掉多余部分以模拟 object-cover）。
+  const previewTransformStyle = (() => {
+    if (!previewTargetRect) {
+      // 尚未确定 target：先以 origin 尺寸占位（opening 起始）
+      if (!previewOriginRect) return null;
+      return {
+        width: `${previewOriginRect.width}px`,
+        height: `${previewOriginRect.height}px`,
+        transform: `translate3d(${previewOriginRect.left}px, ${previewOriginRect.top}px, 0)`,
+        clipPath: "none",
+        borderRadius: "0.75rem",
+      };
+    }
+    const collapsed = previewPhase !== "open"; // opening / closing
+    if (collapsed && previewOriginRect) {
+      // 用 scale 把 target 尺寸压缩到 origin 大小，位置对齐 origin
+      const scaleX = previewOriginRect.width / previewTargetRect.width;
+      const scaleY = previewOriginRect.height / previewTargetRect.height;
+      // 为模拟 object-cover（缩略图会裁切），选择较大的 scale 铺满，再用 clip-path 裁到 origin 大小
+      const scale = Math.max(scaleX, scaleY);
+      const scaledW = previewTargetRect.width * scale;
+      const scaledH = previewTargetRect.height * scale;
+      // 让缩放后的图像中心与 origin 中心对齐
+      const originCenterX = previewOriginRect.left + previewOriginRect.width / 2;
+      const originCenterY = previewOriginRect.top + previewOriginRect.height / 2;
+      const tx = originCenterX - scaledW / 2;
+      const ty = originCenterY - scaledH / 2;
+      // clip-path 相对 img 元素坐标（img 未被 transform 前的盒子尺寸是 target）
+      // 需要把 origin 区域换算到 img 本地坐标
+      const clipLeftPx = (previewOriginRect.left - tx) / scale;
+      const clipTopPx = (previewOriginRect.top - ty) / scale;
+      const clipRightPx = clipLeftPx + previewOriginRect.width / scale;
+      const clipBottomPx = clipTopPx + previewOriginRect.height / scale;
+      const clipPath = `inset(${clipTopPx}px ${previewTargetRect.width - clipRightPx}px ${previewTargetRect.height - clipBottomPx}px ${clipLeftPx}px round ${0.75 / scale}rem)`;
+      return {
+        width: `${previewTargetRect.width}px`,
+        height: `${previewTargetRect.height}px`,
+        transform: `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`,
+        clipPath,
+        borderRadius: "0rem",
+      };
+    }
+    // open：完整目标位置
+    return {
+      width: `${previewTargetRect.width}px`,
+      height: `${previewTargetRect.height}px`,
+      transform: `translate3d(${previewTargetRect.left}px, ${previewTargetRect.top}px, 0) scale(1)`,
+      clipPath: `inset(0px 0px 0px 0px round 1rem)`,
+      borderRadius: "0rem",
+    };
+  })();
 
   return (
     <div className="mt-4">
@@ -605,6 +685,7 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
+                ref={thumbImgRef}
                 src={displayedEntry.imageUrl}
                 alt={`${displayedDate} 的回忆`}
                 className="h-auto w-full object-cover transition group-hover:scale-[1.02]"
@@ -800,22 +881,25 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
           >
             ×
           </button>
-          {previewActiveRect ? (
+          {previewTransformStyle ? (
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
               ref={previewImgRef}
               src={displayedEntry.imageUrl}
               alt={`${displayedDate} 的回忆大图`}
-              onLoad={previewPhase === "opening" ? handlePreviewImgLoad : undefined}
+              onLoad={handlePreviewImgLoad}
               onClick={(e) => e.stopPropagation()}
-              className="preview-image-morph object-contain"
+              className={`preview-image-morph object-cover ${
+                previewTargetRect ? "preview-image-morph--animate" : ""
+              }`}
               style={{
                 top: 0,
                 left: 0,
-                width: `${previewActiveRect.width}px`,
-                height: `${previewActiveRect.height}px`,
-                transform: `translate3d(${previewActiveRect.left}px, ${previewActiveRect.top}px, 0)`,
-                borderRadius: previewPhase === "open" ? "1rem" : "0.75rem",
+                width: previewTransformStyle.width,
+                height: previewTransformStyle.height,
+                transform: previewTransformStyle.transform,
+                clipPath: previewTransformStyle.clipPath,
+                WebkitClipPath: previewTransformStyle.clipPath,
                 pointerEvents: previewPhase === "open" ? "auto" : "none",
               }}
             />
