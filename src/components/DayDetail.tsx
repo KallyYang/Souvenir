@@ -400,10 +400,9 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
         const data = await sigRes.json().catch(() => ({}));
         throw new Error(data.error || "获取上传地址失败");
       }
-      const { uploadUrl, key, publicUrl } = (await sigRes.json()) as {
+      const { uploadUrl, key } = (await sigRes.json()) as {
         uploadUrl: string;
         key: string;
-        publicUrl: string;
       };
 
       const putRes = await fetch(uploadUrl, {
@@ -420,7 +419,6 @@ export default function DayDetail({ date, entry, onChange, imageDirection = "lef
         body: JSON.stringify({
           date,
           imageKey: key,
-          imageUrl: publicUrl,
           note,
         }),
       });

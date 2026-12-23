@@ -1,15 +1,18 @@
 import { kvGet, kvPut } from "./kv";
 
-export interface MemoryEntry {
+interface StoredMemoryEntry {
   date: string;
   imageKey: string;
-  imageUrl: string;
   note: string;
   updatedAt: number;
 }
 
+export interface MemoryEntry extends StoredMemoryEntry {
+  imageUrl: string;
+}
+
 export interface MemoriesIndex {
-  entries: Record<string, MemoryEntry>;
+  entries: Record<string, StoredMemoryEntry>;
 }
 
 const INDEX_KEY = "memories:index";
@@ -26,12 +29,12 @@ export async function saveIndex(index: MemoriesIndex): Promise<void> {
   await kvPut(INDEX_KEY, index);
 }
 
-export async function getEntry(date: string): Promise<MemoryEntry | null> {
+export async function getEntry(date: string): Promise<StoredMemoryEntry | null> {
   const idx = await loadIndex();
   return idx.entries[date] ?? null;
 }
 
-export async function upsertEntry(entry: MemoryEntry): Promise<MemoriesIndex> {
+export async function upsertEntry(entry: StoredMemoryEntry): Promise<MemoriesIndex> {
   const idx = await loadIndex();
   idx.entries[entry.date] = entry;
   await saveIndex(idx);

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createUploadPresignedUrl, buildPublicUrl } from "@/lib/r2";
+import { createUploadPresignedUrl } from "@/lib/r2";
 import { isValidDate } from "@/lib/memories";
 
 const ALLOWED_TYPES = new Set([
@@ -66,11 +66,7 @@ export async function POST(request: Request) {
       contentType,
       expiresInSeconds: 300,
     });
-    return NextResponse.json({
-      uploadUrl,
-      key,
-      publicUrl: buildPublicUrl(key),
-    });
+    return NextResponse.json({ uploadUrl, key });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "服务异常";
     return NextResponse.json({ error: msg }, { status: 500 });

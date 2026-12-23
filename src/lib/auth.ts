@@ -1,4 +1,4 @@
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose";
 import { getCloudflareVarAsync } from "./cloudflare";
 
 export const SESSION_COOKIE = "memory_session";
@@ -47,4 +47,32 @@ export async function getAppPassword(): Promise<string> {
 export async function isPasswordAuthEnabled(): Promise<boolean> {
   const password = await getCloudflareVarAsync("APP_PASSWORD");
   return typeof password === "string" && password.length > 0;
+}
+
+let accessKeys: { issuer: string; jwks: ReturnType<typeof createRemoteJWKSet> } | undefined;
+
+export async function verifyCloudflareAccessToken(token: string): Promise<boolean> {
+  const [issuer, audience] = await Promise.all([
+    getCloudflareVarAsync("CF_ACCESS_ISSUER"),
+    getCloudflareVarAsync("CF_ACCESS_AUD"),
+  ]);
+  if (!issuer || !audience) return false;
+
+  try {
+    if (accessKeys?.issuer !== issuer) {
+      accessKeys = {
+        issuer,
+        jwks: createRemoteJWKSet(new URL("/cdn-cgi/access/certs", issuer)),
+      };
+    }
+    await jwtVerify(token, accessKeys.jwks, {
+      issuer,
+      audience,
+      algorithms: ["RS256"],
+      requiredClaims: ["exp"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

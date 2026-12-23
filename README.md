@@ -30,12 +30,12 @@ Browser ──(1) 登录 cookie ─────────▶ Next.js 路由（
         ──(2) 请求预签名 ───────────▶ /api/upload-url ──(aws4fetch)──▶ Cloudflare R2
         ──(3) PUT 图片直传 ─────────▶ Cloudflare R2
         ──(4) 保存元数据 ───────────▶ /api/memories ──(SOUVENIR_KV binding)──▶ Cloudflare KV
-        ──(5) 读取图片 ─────────────▶ R2 公网域名（R2_PUBLIC_BASE_URL）
+        ──(5) 同源图片请求 ─────────▶ /api/images/... ──(鉴权 + SOUVENIR_R2 binding)──▶ 私有 R2
 ```
 
 - **KV 读写**：首选 `SOUVENIR_KV` binding（生产）；若未检测到 binding（本地 `next dev`），回退到 Cloudflare REST API（需要 `CF_*` 环境变量）。
 - **R2 预签名上传**：使用 `aws4fetch` 生成 S3 兼容预签名 URL（原生 `R2Bucket` binding 不支持生成预签名），生产与本地都需要 `R2_*` 凭证。
-- **R2 对象删除**：生产走 `SOUVENIR_R2` binding；本地走 `aws4fetch` 发起 S3 DELETE。
+- **R2 对象读取与删除**：生产走 `SOUVENIR_R2` binding；本地用 `aws4fetch` 发起服务端签名请求。浏览器不会收到 R2 下载链接。
 
 ## 目录结构
 
@@ -45,6 +45,7 @@ Browser ──(1) 登录 cookie ─────────▶ Next.js 路由（
 │   │   ├── api/
 │   │   │   ├── login/route.ts
 │   │   │   ├── upload-url/route.ts
+│   │   │   ├── images/[...key]/route.ts
 │   │   │   └── memories/route.ts
 │   │   ├── login/
 │   │   ├── layout.tsx
@@ -59,7 +60,7 @@ Browser ──(1) 登录 cookie ─────────▶ Next.js 路由（
 │   │   ├── date.ts
 │   │   ├── kv.ts             # KV binding 优先，REST fallback
 │   │   ├── memories.ts       # 记忆数据模型与读写
-│   │   └── r2.ts             # R2 预签名（aws4fetch）与对象删除（binding 优先）
+│   │   └── r2.ts             # R2 预签名上传与对象读取、删除
 │   └── middleware.ts         # 登录保护
 ├── next.config.ts
 ├── open-next.config.ts       # OpenNext 配置；未启用 Next.js 增量缓存
@@ -93,7 +94,6 @@ npm run dev
 | `R2_BUCKET` | ✅ | R2 bucket 名称（需与 `SOUVENIR_R2` binding 指向同一个 bucket） |
 | `R2_ACCESS_KEY_ID` | ✅ | R2 S3 API Access Key ID |
 | `R2_SECRET_ACCESS_KEY` | ✅ | R2 S3 API Secret Access Key |
-| `R2_PUBLIC_BASE_URL` | ✅ | R2 公网访问地址（如 `https://pub-xxx.r2.dev` 或自定义域名） |
 | `CF_ACCOUNT_ID` | ✅ | Cloudflare 账户 ID（用于 KV REST fallback） |
 | `CF_KV_NAMESPACE_ID` | ✅ | KV namespace ID |
 | `CF_API_TOKEN` | ✅ | Cloudflare API Token，需 `Workers KV Storage: Edit` 权限 |
@@ -117,14 +117,15 @@ npm run dev
 | --- | --- |
 | `R2_ACCOUNT_ID` | Cloudflare 账户 ID |
 | `R2_BUCKET` | R2 bucket 名称（应与 `SOUVENIR_R2` 指向的 bucket 一致） |
-| `R2_PUBLIC_BASE_URL` | R2 公网访问地址 |
+| `CF_ACCESS_ISSUER` | 仅 Cloudflare Access 模式使用：`https://<team>.cloudflareaccess.com`，末尾不加 `/` |
+| `CF_ACCESS_AUD` | 仅 Cloudflare Access 模式使用：保护网站的 Access 应用的 Application Audience (AUD) Tag |
 
 **Bindings（由 `wrangler.jsonc` 声明）：**
 
 | Binding | 类型 | 说明 |
 | --- | --- | --- |
 | `SOUVENIR_KV` | KV Namespace | 元数据读写 |
-| `SOUVENIR_R2` | R2 Bucket | 仅用于对象删除（预签名上传走 `aws4fetch`） |
+| `SOUVENIR_R2` | R2 Bucket | 对象读取与删除（预签名上传走 `aws4fetch`） |
 | `ASSETS` | Static Assets | OpenNext 构建产物 `.open-next/assets` |
 
 > `CF_ACCOUNT_ID` / `CF_KV_NAMESPACE_ID` / `CF_API_TOKEN` 在生产**无需设置**，因为 KV 走 binding 而不会触发 REST fallback。
@@ -135,7 +136,7 @@ npm run dev
 
 1. 登录 Cloudflare Dashboard → **R2 → Create bucket**。
 2. 命名（例如 `memory`），记下 bucket 名。
-3. 启用 **Public access** 或绑定自定义域名，得到 `R2_PUBLIC_BASE_URL`。
+3. 保持 bucket 私有，不启用 `r2.dev`，也不绑定可直接读取对象的公网域名。已有公开 bucket 请按下方步骤切换。
 4. 在 **Manage R2 API Tokens** 里创建一组 Access Key，权限 **Object Read & Write**，得到 `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`。
 5. 在 bucket 的 **CORS policy** 中允许本地与生产域名：
 
@@ -143,7 +144,7 @@ npm run dev
 [
   {
     "AllowedOrigins": ["http://localhost:3000", "https://your-domain.com"],
-    "AllowedMethods": ["PUT", "GET", "HEAD"],
+    "AllowedMethods": ["PUT"],
     "AllowedHeaders": ["*"],
     "ExposeHeaders": ["ETag"],
     "MaxAgeSeconds": 3600
@@ -185,9 +186,16 @@ npm run dev
 4. **在 Dashboard 添加 Vars（Plain Text）：** 同一页面 Add → Plain Text：
    - `R2_ACCOUNT_ID`
    - `R2_BUCKET`（= `memory`，与 `SOUVENIR_R2` binding 指向一致）
-   - `R2_PUBLIC_BASE_URL`
 
 5. **触发部署**：推送任意一次提交即可，Cloudflare 会自动 build & deploy。
+
+若使用 Cloudflare Access 代替应用密码，不配置 `APP_PASSWORD`，改为设置 `CF_ACCESS_ISSUER` 与 `CF_ACCESS_AUD`。让 Access 覆盖整个站点（包括 `/api/*`），关闭不受保护的 `workers.dev`、预览 URL 等入口。图片接口会独立校验 Access JWT，缺少配置或令牌无效时返回 `401`。
+
+### 已有公开 R2 bucket 切换
+
+1. 先部署新版本，登录验证历史图片、缩略图、预览和新上传。现有对象与 KV 记录无需迁移。
+2. 在 R2 bucket 设置中关闭 `r2.dev` 并禁用或移除直连桶的所有公网自定义域名；若旧域名曾启用 CDN 缓存，一并清理旧图片缓存。可删除已不再使用的 `R2_PUBLIC_BASE_URL`。
+3. 用无痕窗口验证旧 R2 链接失效，新图片地址在没有有效会话时不会返回图片。
 
 ### 关于增量缓存（R2）
 
@@ -200,7 +208,7 @@ npm run dev
 
 ## 说明
 
-- 所有 API 路由由 [src/middleware.ts](./src/middleware.ts) 保护。
+- 图片接口独立鉴权，并禁止共享缓存及跨源嵌入。其他业务 API 走应用中间件或部署侧 Cloudflare Access。
 - 会话使用 HttpOnly cookie + JWT，默认 30 天。
 - 图片上传后在 R2 中按 `年份/月份/文件名` 存储。
 - 元数据使用单一 key `memories:index` 保存在 Cloudflare KV 中。

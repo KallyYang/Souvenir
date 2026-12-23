@@ -4,13 +4,21 @@ import {
   isValidDate,
   loadIndex,
   upsertEntry,
+  type MemoryEntry,
 } from "@/lib/memories";
-import { deleteObject } from "@/lib/r2";
+import { buildImageUrl, deleteObject } from "@/lib/r2";
+
+function withImageUrl(entry: Omit<MemoryEntry, "imageUrl">): MemoryEntry {
+  return { ...entry, imageUrl: buildImageUrl(entry.imageKey) };
+}
 
 export async function GET() {
   try {
     const idx = await loadIndex();
-    return NextResponse.json({ entries: idx.entries });
+    const entries = Object.fromEntries(
+      Object.entries(idx.entries).map(([date, entry]) => [date, withImageUrl(entry)]),
+    );
+    return NextResponse.json({ entries });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "服务异常";
     return NextResponse.json({ error: msg }, { status: 500 });
@@ -21,7 +29,6 @@ export async function PUT(request: Request) {
   let body: {
     date?: string;
     imageKey?: string;
-    imageUrl?: string;
     note?: string;
   };
   try {
@@ -32,7 +39,6 @@ export async function PUT(request: Request) {
 
   const date = (body.date || "").trim();
   const imageKey = (body.imageKey || "").trim();
-  const imageUrl = (body.imageUrl || "").trim();
   const note = (body.note || "").toString();
 
   if (!isValidDate(date)) {
@@ -41,7 +47,7 @@ export async function PUT(request: Request) {
       { status: 400 },
     );
   }
-  if (!imageKey || !imageUrl) {
+  if (!imageKey) {
     return NextResponse.json({ error: "缺少图片信息" }, { status: 400 });
   }
 
@@ -51,7 +57,6 @@ export async function PUT(request: Request) {
     const entry = {
       date,
       imageKey,
-      imageUrl,
       note: note.slice(0, 2000),
       updatedAt: Date.now(),
     };
@@ -64,7 +69,7 @@ export async function PUT(request: Request) {
       }
     }
 
-    return NextResponse.json({ entry });
+    return NextResponse.json({ entry: withImageUrl(entry) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "服务异常";
     return NextResponse.json({ error: msg }, { status: 500 });
@@ -99,12 +104,13 @@ export async function PATCH(request: Request) {
       );
     }
     const entry = {
-      ...existing,
+      date: existing.date,
+      imageKey: existing.imageKey,
       note: note.slice(0, 2000),
       updatedAt: Date.now(),
     };
     await upsertEntry(entry);
-    return NextResponse.json({ entry });
+    return NextResponse.json({ entry: withImageUrl(entry) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "服务异常";
     return NextResponse.json({ error: msg }, { status: 500 });

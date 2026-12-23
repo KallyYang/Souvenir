@@ -31,12 +31,28 @@ export function getBucket(): string {
   return getEnv("R2_BUCKET");
 }
 
-export function getPublicBaseUrl(): string {
-  return getEnv("R2_PUBLIC_BASE_URL").replace(/\/+$/, "");
-}
-
 function encodeKey(key: string): string {
   return key.split("/").map(encodeURIComponent).join("/");
+}
+
+export function buildImageUrl(key: string): string {
+  return `/api/images/${encodeKey(key)}`;
+}
+
+export async function readImage(key: string): Promise<ReadableStream<Uint8Array> | null> {
+  const binding = getCloudflareR2Binding();
+  if (binding) {
+    const object = await binding.get(key);
+    return object?.body ?? null;
+  }
+
+  const res = await getClient().fetch(
+    `${getEndpoint()}/${getBucket()}/${encodeKey(key)}`,
+    { method: "GET", cache: "no-store" },
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`读取 R2 对象失败 (${res.status})`);
+  return res.body;
 }
 
 export async function createUploadPresignedUrl(params: {
@@ -82,8 +98,4 @@ export async function deleteObject(key: string): Promise<void> {
   if (!res.ok && res.status !== 404) {
     throw new Error(`删除 R2 对象失败 (${res.status})`);
   }
-}
-
-export function buildPublicUrl(key: string): string {
-  return `${getPublicBaseUrl()}/${encodeKey(key)}`;
 }

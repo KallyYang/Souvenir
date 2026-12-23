@@ -7,6 +7,7 @@ type KvBinding = {
 };
 
 type R2Binding = {
+  get: (key: string) => Promise<{ body: ReadableStream<Uint8Array> } | null>;
   delete: (key: string) => Promise<unknown>;
 };
 
